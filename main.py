@@ -467,7 +467,61 @@ def safe_json_parse(text: str) -> dict:
     cleaned = re.sub(r",\s*}", "}", cleaned)
     cleaned = re.sub(r",\s*]", "]", cleaned)
 
-    return json.loads(cleaned)
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError as first_error:
+        repaired = repair_json_glitches(cleaned)
+        if repaired is None:
+            raise first_error
+        return repaired
+
+
+def _rows_look_whole(data) -> bool:
+    """A repaired answer is kept only if every rate row has the same length
+    as most rows: a fix that split or merged a value would show up here."""
+    rows = data.get("rate_rows") if isinstance(data, dict) else None
+    if not isinstance(rows, list) or not rows:
+        return True
+    lengths = [len(r) for r in rows if isinstance(r, list)]
+    if len(lengths) != len(rows):
+        return False
+    common = max(set(lengths), key=lengths.count)
+    return all(n == common for n in lengths)
+
+
+def repair_json_glitches(text: str, max_fixes: int = 40):
+    """Mends the one-character slips a model now and then makes in a long
+    answer (Nov 2026: a doubled quote, '""vehicles"', failed 1 reading in 4),
+    one at a time where the parser stops: a doubled quote before a key, a
+    missing comma between two values or rows. Nothing else is guessed: an
+    answer cut short, or one whose rate rows come out uneven after a fix, is
+    left as invalid (None), so the reading is tried again as before."""
+    fixed = text
+    for _ in range(max_fixes):
+        try:
+            data = json.loads(fixed)
+        except json.JSONDecodeError as e:
+            before = fixed[: e.pos]
+            if e.msg.startswith("Expecting ':' delimiter") or e.msg.startswith("Expecting property name"):
+                # '""key"': the parser read '""' as an empty key.
+                k = before.rfind('""')
+                if k == -1 or e.pos - k > 60:
+                    return None
+                fixed = fixed[:k] + fixed[k + 1 :]
+                continue
+            if e.msg.startswith("Expecting ',' delimiter"):
+                # Two values or rows with no comma between them: the parser
+                # stops at the start of the second one.
+                prev = before.rstrip()
+                if not prev or prev[-1] not in '0123456789"]}el':
+                    return None
+                fixed = prev + "," + fixed[len(prev) :]
+                continue
+            return None
+        if not isinstance(data, dict) or not _rows_look_whole(data):
+            return None
+        return data
+    return None
 
 
 def ensure_schema(data: dict) -> dict:
