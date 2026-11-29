@@ -14,6 +14,7 @@ Here:
   - the answer keeps Build's empty keys too, so any caller still finds them.
 """
 
+import asyncio
 import base64
 import io
 import json
@@ -44,6 +45,40 @@ LAST_SHRINK_ERROR = ""
 _MAX_SEND_BYTES = 14_500_000
 
 
+def _pillow():
+    """Pillow, installed once into /tmp if the server was built without it
+    (Souk only; Build never calls this)."""
+    try:
+        from PIL import Image, ImageOps  # noqa: F401
+        return Image, ImageOps
+    except ImportError:
+        pass
+    import subprocess
+    import sys
+
+    target = "/tmp/souk_pylibs"
+    if target not in sys.path:
+        sys.path.insert(0, target)
+    try:
+        from PIL import Image, ImageOps  # noqa: F401  (installed by an earlier request)
+        return Image, ImageOps
+    except ImportError:
+        pass
+    logger.info("Souk: installing Pillow for photo resizing")
+    subprocess.run(
+        [sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--target", target, "Pillow"],
+        check=True,
+        timeout=180,
+        capture_output=True,
+    )
+    import importlib
+
+    importlib.invalidate_caches()
+    from PIL import Image, ImageOps
+
+    return Image, ImageOps
+
+
 def shrink_image(file_bytes: bytes, filename: str):
     """A photo over 3 MB is redrawn at most 2800 px on its long side as a JPEG
     (about 1 MB for a full-page flyer): every price stays readable, and the
@@ -53,7 +88,7 @@ def shrink_image(file_bytes: bytes, filename: str):
     if ext not in _SHRINKABLE or len(file_bytes) <= _KEEP_BYTES:
         return file_bytes, filename
     try:
-        from PIL import Image, ImageOps
+        Image, ImageOps = _pillow()
 
         img = Image.open(io.BytesIO(file_bytes))
         # A 6000 x 9000 phone photo is ~170 MB once opened; the server has
@@ -200,7 +235,9 @@ async def extract_packages(
 
     global LAST_SHRINK_ERROR
     LAST_SHRINK_ERROR = ""
-    file_bytes, filename = shrink_image(file_bytes, filename)
+    # Off the event loop: resizing (and a first-time Pillow install) must not
+    # hold up anyone else's reading, Build's included.
+    file_bytes, filename = await asyncio.to_thread(shrink_image, file_bytes, filename)
     category = get_file_category(filename)
     if category in ("image", "pdf") and len(file_bytes) > _MAX_SEND_BYTES:
         # Sent as it is, the provider refuses it (over 20 MB once encoded): say why instead.
