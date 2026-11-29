@@ -171,6 +171,7 @@ Prices are PER PERSON unless the file says per room. Room words differ by operat
   quad_per_pax: "Quad", "4 bed", "4 sharing".   triple_per_pax: "Triple", "3 bed".   double_per_pax: "Double", "Twin", "2 bed".
   double_room_total: only when the double price is clearly for the whole room.
   A single price with no room type -> sharing_per_pax, and say so in notes.
+  Never invent other price keys (no "quint_per_pax", "five_bed", "hexa"): every room price goes in these four keys.
 Price numbers: plain numbers only. "220,000/-" -> 220000; "2,20,000" -> 220000; "2.2 lac" / "2.2 lakh" / "2.2L" -> 220000;
   "220K" -> 220000; "Rs. 3,95,000" -> 395000; "SAR 3,500" -> 3500. A price written "On request" / "Call" -> null.
 currency: ISO code. Printed symbol wins (Rs / PKR -> PKR, SR / SAR / ريال -> SAR, $ -> USD, £ -> GBP, AED, EUR).
@@ -196,6 +197,74 @@ Certification and membership logos (IATA, HOAP, TAAP, SECP, FBR, chambers of com
 
 Read every package on the file, including small print and footers. Copy numbers exactly; never invent a price, date or hotel.
 """.strip()
+
+
+# ── Tidying what the model returned ─────────────────────────────────────────────
+# The model now and then puts a room price under its own word ("quint_per_pax",
+# "5_bed", "hexa") instead of the four rooms Souk keeps. Those are folded in.
+
+_ROOM_ALIASES = [
+    ("sharing_per_pax", re.compile(r"^(sharing|shared|hexa|six|6|quint|quintuple|penta|five|5)([_ ]?(bed|beds|sharing))?(_per_pax|_price|_rate)?$", re.I)),
+    ("quad_per_pax", re.compile(r"^(quad|four|4)([_ ]?(bed|beds|sharing))?(_per_pax|_price|_rate)?$", re.I)),
+    ("triple_per_pax", re.compile(r"^(triple|three|3)([_ ]?(bed|beds|sharing))?(_per_pax|_price|_rate)?$", re.I)),
+    ("double_per_pax", re.compile(r"^(double|twin|two|2)([_ ]?(bed|beds|sharing))?(_per_pax|_price|_rate)?$", re.I)),
+]
+_PRICE_KEYS = [
+    "sharing_per_pax", "quad_per_pax", "triple_per_pax", "double_per_pax", "double_room_total",
+    "child_rate", "child_with_bed_rate", "child_without_bed_rate", "infant_rate",
+]
+
+
+def _amount(v):
+    """'2.2 lac' -> 220000, '220K' -> 220000, '2,20,000/-' -> 220000, 3500 -> 3500."""
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        if v <= 0:
+            return None
+        return int(v) if float(v).is_integer() else v
+    s = str(v).strip().lower()
+    if not s:
+        return None
+    m = re.search(r"(\d+(?:[.,]\d+)*)\s*(lac|lakh|lacs|lakhs|l\b|k\b)?", s)
+    if not m:
+        return None
+    digits, unit = m.group(1), m.group(2)
+    try:
+        if unit in ("lac", "lakh", "lacs", "lakhs", "l"):
+            return round(float(digits.replace(",", "")) * 100000)
+        if unit == "k":
+            return round(float(digits.replace(",", "")) * 1000)
+        n = float(digits.replace(",", ""))
+        if n <= 0:
+            return None
+        return int(n) if n.is_integer() else n
+    except ValueError:
+        return None
+
+
+def tidy_package(p: dict) -> dict:
+    if not isinstance(p, dict):
+        return p
+    # 1. A room price under the model's own word goes to Souk's room.
+    for key in list(p.keys()):
+        if key in _PRICE_KEYS:
+            continue
+        for room, pattern in _ROOM_ALIASES:
+            if pattern.match(key) and p.get(room) in (None, "", 0):
+                value = _amount(p.get(key))
+                if value is not None:
+                    p[room] = value
+                    if room == "sharing_per_pax" and re.search(r"quint|penta|five|5", key, re.I):
+                        note = "Quint price shown as Sharing"
+                        if note.lower() not in str(p.get("notes") or "").lower():
+                            p["notes"] = (f"{p['notes']}. {note}" if p.get("notes") else note)
+                break
+    # 2. Prices as plain numbers.
+    for key in _PRICE_KEYS:
+        if key in p:
+            p[key] = _amount(p[key])
+    return p
 
 
 def _content(file_bytes: bytes, filename: str, instructions: str, category: str, excel_to_text, detect_mime_type) -> list:
@@ -291,6 +360,7 @@ async def extract_packages(
         )
     if not isinstance(parsed.get("packages"), list):
         parsed["packages"] = []
+    parsed["packages"] = [tidy_package(p) for p in parsed["packages"]]
     parsed.setdefault("detected_vendor", None)
     logger.info(f"Souk: {len(parsed['packages'])} packages read from {filename}")
     return ensure_schema(parsed)
