@@ -38,6 +38,10 @@ def is_package_request(instructions: str) -> bool:
 _KEEP_BYTES = 3 * 1024 * 1024
 _LONG_SIDE = 2800
 _SHRINKABLE = {"jpg", "jpeg", "png", "webp"}
+# Why the last photo could not be made smaller, for the error message.
+LAST_SHRINK_ERROR = ""
+# What the provider takes, base64 included, with room for the prompt.
+_MAX_SEND_BYTES = 14_500_000
 
 
 def shrink_image(file_bytes: bytes, filename: str):
@@ -79,7 +83,9 @@ def shrink_image(file_bytes: bytes, filename: str):
         logger.info(f"Souk: photo redrawn {len(file_bytes)} -> {len(small)} bytes ({img.width}x{img.height})")
         return small, filename.rsplit(".", 1)[0] + ".jpg"
     except Exception as e:  # never block a reading over the resize
-        logger.warning(f"Souk: photo kept as it was ({e})")
+        global LAST_SHRINK_ERROR
+        LAST_SHRINK_ERROR = f"{type(e).__name__}: {e}"
+        logger.warning(f"Souk: photo kept as it was ({LAST_SHRINK_ERROR})")
         return file_bytes, filename
 
 
@@ -192,8 +198,17 @@ async def extract_packages(
 ):
     from fastapi import HTTPException
 
+    global LAST_SHRINK_ERROR
+    LAST_SHRINK_ERROR = ""
     file_bytes, filename = shrink_image(file_bytes, filename)
     category = get_file_category(filename)
+    if category in ("image", "pdf") and len(file_bytes) > _MAX_SEND_BYTES:
+        # Sent as it is, the provider refuses it (over 20 MB once encoded): say why instead.
+        why = f" ({LAST_SHRINK_ERROR})" if LAST_SHRINK_ERROR else ""
+        raise HTTPException(
+            status_code=413,
+            detail=f"This file is too big to read ({len(file_bytes) // 1_000_000} MB). Send a smaller photo or PDF, under 14 MB.{why}",
+        )
     try:
         content = _content(file_bytes, filename, instructions, category, excel_to_text, detect_mime_type)
     except ValueError as e:
