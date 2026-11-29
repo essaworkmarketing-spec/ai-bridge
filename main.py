@@ -8,6 +8,8 @@ import re
 import logging
 import io
 
+from souk_packages import extract_packages, is_package_request
+
 # ── Logging ──────────────────────────────────────────────────────────────────
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -1029,6 +1031,23 @@ async def extract_data(
     logger.info(f"Processing: {filename} | type: {category} | size: {len(file_bytes)} bytes")
     if instructions.strip():
         logger.info(f"Custom instructions provided: {instructions.strip()[:200]}")
+
+    # Saasefy Souk's package files take their own door (souk_packages.py).
+    # Every other reading, Build's rate sheets included, goes on below unchanged.
+    if is_package_request(instructions):
+        return await extract_packages(
+            file_bytes,
+            filename,
+            instructions,
+            api_key=OPENROUTER_API_KEY,
+            url=OPENROUTER_URL,
+            model=MODEL,
+            get_file_category=get_file_category,
+            detect_mime_type=detect_mime_type,
+            excel_to_text=excel_to_text,
+            safe_json_parse=safe_json_parse,
+            ensure_schema=ensure_schema,
+        )
 
     try:
         user_content = build_message_content(file_bytes, filename, instructions)
