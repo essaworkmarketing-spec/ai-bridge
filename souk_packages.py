@@ -52,13 +52,21 @@ def shrink_image(file_bytes: bytes, filename: str):
         from PIL import Image, ImageOps
 
         img = Image.open(io.BytesIO(file_bytes))
-        img = ImageOps.exif_transpose(img)
+        # A 6000 x 9000 phone photo is ~170 MB once opened; the server has
+        # 512 MB. A JPEG is opened straight at a half / quarter size instead
+        # (decoder scaling), so no full-size copy is ever made.
+        scale0 = min(1.0, _LONG_SIDE / max(img.size))
+        if scale0 < 1.0 and img.format == "JPEG":
+            img.draft("RGB", (max(1, round(img.width * scale0)), max(1, round(img.height * scale0))))
+        img.load()
+        if (img.getexif() or {}).get(0x0112, 1) != 1:
+            img = ImageOps.exif_transpose(img)
         if img.mode in ("RGBA", "LA", "P"):
             img = img.convert("RGBA")
             page = Image.new("RGB", img.size, (255, 255, 255))
             page.paste(img, mask=img.split()[-1])
             img = page
-        else:
+        elif img.mode != "RGB":
             img = img.convert("RGB")
         scale = min(1.0, _LONG_SIDE / max(img.size))
         if scale < 1.0:
