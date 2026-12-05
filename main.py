@@ -29,14 +29,17 @@ app.add_middleware(
 # ── Config ────────────────────────────────────────────────────────────────────
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
-# Models OpenRouter has retired are replaced, even if the server setting still names them.
-_RETIRED = {"google/gemini-2.5-flash", "google/gemini-2.5-flash-lite", "google/gemini-2.0-flash-001"}
-_DEFAULT_MODEL = "google/gemini-3.8-flash"
+# Models OpenRouter has retired, or that read the test sheets badly, are replaced
+# even if the server setting still names them.
+_RETIRED = {"google/gemini-2.5-flash", "google/gemini-2.5-flash-lite", "google/gemini-2.0-flash-001", "google/gemini-3.8-flash"}
+# Chosen on the real test sheets (Rowa, Meezab, Souk formats): the closest to the
+# retired reader, at the same price.
+_DEFAULT_MODEL = "google/gemini-3.5-flash-lite"
 MODEL = os.getenv("MODEL", _DEFAULT_MODEL)
 if MODEL in _RETIRED:
     MODEL = _DEFAULT_MODEL
 # If the main model is unavailable, OpenRouter tries these in turn instead of failing.
-FALLBACK_MODELS = [m for m in [MODEL, "google/gemini-3.7-flash", "google/gemini-3.5-flash-lite"] if m]
+FALLBACK_MODELS = list(dict.fromkeys(m for m in [MODEL, "google/gemini-3.6-flash", "google/gemini-3.7-flash"] if m))
 
 # ── Prompt ────────────────────────────────────────────────────────────────────
 SYSTEM_PROMPT = """
