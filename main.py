@@ -1,4 +1,5 @@
-from fastapi import FastAPI, UploadFile, Form, HTTPException
+from fastapi import FastAPI, UploadFile, Form, HTTPException, Header
+from typing import Optional
 from fastapi.middleware.cors import CORSMiddleware
 import httpx
 import base64
@@ -9,6 +10,7 @@ import logging
 import io
 
 from souk_packages import extract_packages, is_package_request
+import bridge_guard
 
 # ── Logging ──────────────────────────────────────────────────────────────────
 logging.basicConfig(level=logging.INFO)
@@ -1010,11 +1012,23 @@ async def health():
     return {"status": "healthy"}
 
 
+@app.get("/bridge-stats")
+async def bridge_stats():
+    # How many readings came with Saasefy's key since the last restart (never the key).
+    return bridge_guard.stats()
+
+
 @app.post("/extract")
 async def extract_data(
     file: UploadFile,
     instructions: str = Form(default=""),
+    x_bridge_key: Optional[str] = Header(default=None),
 ):
+    # Only Saasefy's own functions may read (bridge_guard.py); while it is
+    # watching, every request still goes through and is only counted.
+    if not bridge_guard.allows(x_bridge_key):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
     if not OPENROUTER_API_KEY:
         raise HTTPException(
             status_code=500,
