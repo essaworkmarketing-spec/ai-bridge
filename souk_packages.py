@@ -322,6 +322,7 @@ async def extract_packages(
 
     payload = {
         "model": model,
+        "models": [model, "google/gemini-3.7-flash", "google/gemini-3.5-flash-lite"],
         "temperature": 0,
         "max_tokens": 16000,
         "messages": [

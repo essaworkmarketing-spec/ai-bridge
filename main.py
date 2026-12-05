@@ -29,7 +29,14 @@ app.add_middleware(
 # ── Config ────────────────────────────────────────────────────────────────────
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
-MODEL = os.getenv("MODEL", "google/gemini-2.5-flash")
+# Models OpenRouter has retired are replaced, even if the server setting still names them.
+_RETIRED = {"google/gemini-2.5-flash", "google/gemini-2.5-flash-lite", "google/gemini-2.0-flash-001"}
+_DEFAULT_MODEL = "google/gemini-3.8-flash"
+MODEL = os.getenv("MODEL", _DEFAULT_MODEL)
+if MODEL in _RETIRED:
+    MODEL = _DEFAULT_MODEL
+# If the main model is unavailable, OpenRouter tries these in turn instead of failing.
+FALLBACK_MODELS = [m for m in [MODEL, "google/gemini-3.7-flash", "google/gemini-3.5-flash-lite"] if m]
 
 # ── Prompt ────────────────────────────────────────────────────────────────────
 SYSTEM_PROMPT = """
@@ -1002,6 +1009,7 @@ async def root():
         "status": "ok",
         "service": "Umrah Rate Sheet Extractor",
         "model": MODEL,
+        "models": FALLBACK_MODELS,
         "version": "1.0.0",
         "supported_formats": ["jpg", "jpeg", "png", "webp", "gif", "pdf", "txt", "csv", "xlsx", "xls"],
     }
@@ -1070,6 +1078,7 @@ async def extract_data(
 
     payload = {
         "model": MODEL,
+        "models": FALLBACK_MODELS,
         "temperature": 0,
         # A single hotel grid is three floors of six dated rows, which runs far
         # past the old ceiling and used to come back truncated.
