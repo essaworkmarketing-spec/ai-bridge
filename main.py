@@ -1031,11 +1031,17 @@ async def extract_data(
     file: UploadFile,
     instructions: str = Form(default=""),
     x_bridge_key: Optional[str] = Header(default=None),
+    x_bridge_model: Optional[str] = Header(default=None),
 ):
     # Only Saasefy's own functions may read (bridge_guard.py); while it is
     # watching, every request still goes through and is only counted.
     if not bridge_guard.allows(x_bridge_key):
         raise HTTPException(status_code=401, detail="Unauthorized")
+    # Test only: with Saasefy's key, a reading can name another model (to compare
+    # models on real sheets). Everyone else always gets MODEL.
+    test_model = x_bridge_model if (x_bridge_model and bridge_guard.key_ok(x_bridge_key)) else None
+    chosen = test_model or MODEL
+    chosen_list = [test_model] if test_model else FALLBACK_MODELS
 
     if not OPENROUTER_API_KEY:
         raise HTTPException(
@@ -1063,7 +1069,8 @@ async def extract_data(
             instructions,
             api_key=OPENROUTER_API_KEY,
             url=OPENROUTER_URL,
-            model=MODEL,
+            model=chosen,
+            models=chosen_list,
             get_file_category=get_file_category,
             detect_mime_type=detect_mime_type,
             excel_to_text=excel_to_text,
@@ -1077,8 +1084,8 @@ async def extract_data(
         raise HTTPException(status_code=400, detail=str(e))
 
     payload = {
-        "model": MODEL,
-        "models": FALLBACK_MODELS,
+        "model": chosen,
+        "models": chosen_list,
         "temperature": 0,
         # A single hotel grid is three floors of six dated rows, which runs far
         # past the old ceiling and used to come back truncated.

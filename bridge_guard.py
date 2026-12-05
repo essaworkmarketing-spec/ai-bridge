@@ -45,6 +45,13 @@ def allows(header_value) -> bool:
     return False
 
 
+def key_ok(header_value) -> bool:
+    """True for Saasefy's key (no counting): unlocks test-only options."""
+    if not header_value:
+        return False
+    return hmac.compare_digest(hashlib.sha256(header_value.encode("utf-8")).hexdigest(), KEY_SHA256)
+
+
 def stats() -> dict:
     """Counts only; never the key."""
     out = dict(_stats)
