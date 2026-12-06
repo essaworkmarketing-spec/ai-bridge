@@ -152,6 +152,9 @@ Never merge two priced packages; never split one priced package. In particular:
   01 Feb), and the same again for Islamabad: four objects, each with its quad and double price;
 - departure cities printed with the same prices for every room are NOT split: keep one object and name every
   city in departure_city ("Islamabad / Lahore").
+These rules come first. When the file's own instructions below say to list every departure date of a package
+in one object, that means every date WITH THE SAME PRICES: before you finish, compare each date row's prices;
+a date row whose price differs from the others gets its own object, never folded into another date's price.
 
 Every package object has exactly these keys (null when not printed, [] for empty lists, never omit a key):
 title, type, duration_days, duration_nights, makkah_nights, madinah_nights,
