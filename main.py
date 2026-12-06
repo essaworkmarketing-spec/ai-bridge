@@ -1004,6 +1004,25 @@ def build_message_content(
     ]
 
 
+def test_extras(key, reasoning, route) -> dict:
+    """
+    Test only, with Saasefy's key: settings to compare on real sheets before
+    making one the default. Without the key nothing changes.
+      x-bridge-reasoning: none | minimal | low | medium | high
+      x-bridge-route: strict   (only providers that honour every setting, temperature 0 included)
+    """
+    if not bridge_guard.key_ok(key):
+        return {}
+    extra = {}
+    if reasoning in ("none", "minimal", "low", "medium", "high"):
+        extra["reasoning"] = {"effort": reasoning, "exclude": True}
+        if reasoning != "none":
+            extra["max_tokens"] = 32000
+    if route == "strict":
+        extra["provider"] = {"require_parameters": True}
+    return extra
+
+
 # ── Routes ────────────────────────────────────────────────────────────────────
 
 @app.get("/")
@@ -1035,6 +1054,8 @@ async def extract_data(
     instructions: str = Form(default=""),
     x_bridge_key: Optional[str] = Header(default=None),
     x_bridge_model: Optional[str] = Header(default=None),
+    x_bridge_reasoning: Optional[str] = Header(default=None),
+    x_bridge_route: Optional[str] = Header(default=None),
 ):
     # Only Saasefy's own functions may read (bridge_guard.py); while it is
     # watching, every request still goes through and is only counted.
@@ -1045,6 +1066,7 @@ async def extract_data(
     test_model = x_bridge_model if (x_bridge_model and bridge_guard.key_ok(x_bridge_key)) else None
     chosen = test_model or MODEL
     chosen_list = [test_model] if test_model else FALLBACK_MODELS
+    extras = test_extras(x_bridge_key, x_bridge_reasoning, x_bridge_route)
 
     if not OPENROUTER_API_KEY:
         raise HTTPException(
@@ -1079,6 +1101,7 @@ async def extract_data(
             excel_to_text=excel_to_text,
             safe_json_parse=safe_json_parse,
             ensure_schema=ensure_schema,
+            extras=extras,
         )
 
     try:
@@ -1097,7 +1120,10 @@ async def extract_data(
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": user_content},
         ],
+        # Tokens and cost come back with the answer, for /bridge-stats.
+        "usage": {"include": True},
     }
+    payload.update(extras)
 
     headers = {
         "Authorization": f"Bearer {OPENROUTER_API_KEY}",
@@ -1107,7 +1133,7 @@ async def extract_data(
     }
 
     try:
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with httpx.AsyncClient(timeout=240.0 if "reasoning" in extras else 120.0) as client:
             response = await client.post(OPENROUTER_URL, headers=headers, json=payload)
     except httpx.TimeoutException:
         raise HTTPException(status_code=504, detail="OpenRouter request timed out. Try again.")
@@ -1123,6 +1149,7 @@ async def extract_data(
 
     try:
         result = response.json()
+        bridge_guard.note_usage(result)
         content = result["choices"][0]["message"]["content"]
     except (KeyError, IndexError, json.JSONDecodeError) as e:
         raise HTTPException(status_code=502, detail=f"Unexpected response from OpenRouter: {str(e)}")

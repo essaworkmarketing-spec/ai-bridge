@@ -52,9 +52,27 @@ def key_ok(header_value) -> bool:
     return hmac.compare_digest(hashlib.sha256(header_value.encode("utf-8")).hexdigest(), KEY_SHA256)
 
 
+_usage = {}
+
+
+def note_usage(result: dict):
+    """Adds one reading's tokens and cost (as OpenRouter reports them) to its model's totals."""
+    try:
+        u = result.get("usage") or {}
+        m = _usage.setdefault(result.get("model") or "?", {"readings": 0, "input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0, "cost_usd": 0.0})
+        m["readings"] += 1
+        m["input_tokens"] += int(u.get("prompt_tokens") or 0)
+        m["output_tokens"] += int(u.get("completion_tokens") or 0)
+        m["reasoning_tokens"] += int((u.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0)
+        m["cost_usd"] = round(m["cost_usd"] + float(u.get("cost") or 0), 6)
+    except Exception:
+        pass
+
+
 def stats() -> dict:
     """Counts only; never the key."""
     out = dict(_stats)
+    out["usage_by_model"] = _usage
     out["enforcing"] = enforcing()
     out["uptime_minutes"] = round((time.time() - _stats["since"]) / 60, 1)
     return out

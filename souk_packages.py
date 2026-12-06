@@ -300,6 +300,7 @@ async def extract_packages(
     safe_json_parse,
     ensure_schema,
     models=None,
+    extras=None,
 ):
     from fastapi import HTTPException
 
@@ -330,7 +331,9 @@ async def extract_packages(
             {"role": "system", "content": PACKAGES_SYSTEM_PROMPT},
             {"role": "user", "content": content},
         ],
+        "usage": {"include": True},
     }
+    payload.update(extras or {})
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
@@ -338,7 +341,7 @@ async def extract_packages(
         "X-Title": "Saasefy Souk Package Reader",
     }
     try:
-        async with httpx.AsyncClient(timeout=150.0) as client:
+        async with httpx.AsyncClient(timeout=240.0 if "reasoning" in (extras or {}) else 150.0) as client:
             response = await client.post(url, headers=headers, json=payload)
     except httpx.TimeoutException:
         raise HTTPException(status_code=504, detail="OpenRouter request timed out. Try again.")
@@ -348,7 +351,10 @@ async def extract_packages(
         logger.error(f"Souk: OpenRouter error {response.status_code}: {response.text[:500]}")
         raise HTTPException(status_code=502, detail=f"OpenRouter returned {response.status_code}: {response.text[:300]}")
     try:
-        text = response.json()["choices"][0]["message"]["content"]
+        result = response.json()
+        from bridge_guard import note_usage
+        note_usage(result)
+        text = result["choices"][0]["message"]["content"]
     except (KeyError, IndexError, json.JSONDecodeError) as e:
         raise HTTPException(status_code=502, detail=f"Unexpected response from OpenRouter: {str(e)}")
 
