@@ -1025,11 +1025,11 @@ def test_extras(key, reasoning, route) -> dict:
     return extra
 
 
-# ── Reading (three at once, voted) ───────────────────────────────────────────
-# A model now and then misreads or skips one cell, differently each time.
-# Build's sheets are read three times at once and the readings vote cell by
-# cell (vote.py), so a one-off slip in one reading never reaches the agency.
-READ_VOTES = int(os.getenv("READ_VOTES", "3"))
+# ── Reading (one by default; voting available) ───────────────────────────────
+# One reading per sheet keeps the API cost down (Essa, Dec 6). Voting (vote.py:
+# several readings at once, merged cell by cell) stays available: set READ_VOTES
+# on the server, or send x-bridge-votes with the key in tests.
+READ_VOTES = int(os.getenv("READ_VOTES", "1"))
 # Once two readings are in, the third gets this long to arrive.
 THIRD_READING_GRACE = 45.0
 
@@ -1223,7 +1223,9 @@ async def extract_data(
     }
 
     timeout = 240.0 if "reasoning" in extras else 120.0
-    votes = 1 if (x_bridge_votes == "1" and bridge_guard.key_ok(x_bridge_key)) else READ_VOTES
+    votes = READ_VOTES
+    if x_bridge_votes and x_bridge_votes.isdigit() and bridge_guard.key_ok(x_bridge_key):
+        votes = max(1, min(3, int(x_bridge_votes)))
     parsed = await read_voted(payload, headers, timeout, votes)
 
     parsed = ensure_schema(parsed)
