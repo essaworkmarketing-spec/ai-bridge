@@ -1136,9 +1136,10 @@ async def read_voted(payload: dict, headers: dict, timeout: float, votes: int) -
 
 
 # ── Reading a long PDF in parts (pages.py; off unless asked for) ─────────────
-# Pages per part; 0 reads every file whole, as before. Set READ_PAGES on the
+# Pages per part (on since Dec 6: Rowa 462/462 and Meezab all right in the
+# live test); 0 reads every file whole, as before. Set READ_PAGES on the
 # server, or send x-bridge-pages with the key in tests.
-READ_PAGES = int(os.getenv("READ_PAGES", "0"))
+READ_PAGES = int(os.getenv("READ_PAGES", "4"))
 
 
 async def read_in_parts(payload, headers, timeout, votes, file_bytes, filename, instructions, per_part):
