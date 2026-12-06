@@ -292,6 +292,8 @@ GLOBAL RULES:
   supplement printed for a whole period or package is given as that whole
   printed number, never split over its nights (a package extra bed printed as
   4000 is 4000, not 400).
+- A hotel's name is the name printed as its heading text, spelled as printed
+  there, not the lettering inside its logo.
 - Extract EVERY row from EVERY table and EVERY item from EVERY list — zero skipping.
 - If a section is not present in the input, return empty array [].
 - Handle image, PDF, plain text, and Excel (as text) inputs equally well.
