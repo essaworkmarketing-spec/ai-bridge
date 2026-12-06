@@ -142,7 +142,16 @@ ONE OBJECT PER SELLABLE PACKAGE. Split into separate objects when the file price
 - with-ticket and without-ticket (land only) prices -> one object each (say which in notes);
 - a departure calendar where some dates cost more than others -> one object per price set, each holding only
   the dates that share those prices (dates with identical prices stay together in one object).
-Never merge two priced packages; never split one priced package.
+Never merge two priced packages; never split one priced package. In particular:
+- room types are never split: Quad, Triple, Double ... of one package, city and date set are ONE object with each
+  price in its own key. Column headers that join a city and a room ("Karachi Quad", "Karachi Double",
+  "Islamabad Quad", "Islamabad Double") mean one object per CITY holding all of that city's room prices;
+- the rules combine: a departure calendar priced per city gives one object for each city AND each set of dates
+  whose prices for that city are identical. Example: rows 18 Jan and 25 Jan priced Karachi Quad 295,000 / Double
+  355,000 and row 01 Feb priced Karachi Quad 310,000 / Double 370,000 give two Karachi objects (18 Jan + 25 Jan;
+  01 Feb), and the same again for Islamabad: four objects, each with its quad and double price;
+- departure cities printed with the same prices for every room are NOT split: keep one object and name every
+  city in departure_city ("Islamabad / Lahore").
 
 Every package object has exactly these keys (null when not printed, [] for empty lists, never omit a key):
 title, type, duration_days, duration_nights, makkah_nights, madinah_nights,
