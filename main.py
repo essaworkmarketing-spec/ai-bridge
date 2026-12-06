@@ -1102,6 +1102,11 @@ async def read_voted(payload: dict, headers: dict, timeout: float, votes: int) -
         for t in pending:
             t.cancel()
     if not done_ok:
+        # Low OpenRouter credit refuses readings that run side by side
+        # ("in-flight budget"); one reading on its own may still go through.
+        if any("402" in str(getattr(e, "detail", "")) for _, e in errors):
+            logger.warning("Voted reading refused for credit; trying one reading alone.")
+            return await read_once(payload, headers, timeout)
         raise min(errors, key=lambda x: x[0])[1]
     logger.info(f"Voted reading: {len(done_ok)} of {votes} readings in, {len(errors)} failed.")
     return merge_readings(done_ok)
