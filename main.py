@@ -11,6 +11,8 @@ import io
 
 from souk_packages import extract_packages, is_package_request
 import bridge_guard
+from vote import merge_readings, same_reading
+import asyncio
 
 # ── Logging ──────────────────────────────────────────────────────────────────
 logging.basicConfig(level=logging.INFO)
@@ -1023,6 +1025,88 @@ def test_extras(key, reasoning, route) -> dict:
     return extra
 
 
+# ── Reading (three at once, voted) ───────────────────────────────────────────
+# A model now and then misreads or skips one cell, differently each time.
+# Build's sheets are read three times at once and the readings vote cell by
+# cell (vote.py), so a one-off slip in one reading never reaches the agency.
+READ_VOTES = int(os.getenv("READ_VOTES", "3"))
+# Once two readings are in, the third gets this long to arrive.
+THIRD_READING_GRACE = 45.0
+
+
+async def read_once(payload: dict, headers: dict, timeout: float) -> dict:
+    """One reading: the model's JSON, parsed. Raises HTTPException as before."""
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(OPENROUTER_URL, headers=headers, json=payload)
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=504, detail="OpenRouter request timed out. Try again.")
+    except httpx.RequestError as e:
+        raise HTTPException(status_code=502, detail=f"Network error: {str(e)}")
+
+    if response.status_code != 200:
+        logger.error(f"OpenRouter error {response.status_code}: {response.text[:500]}")
+        raise HTTPException(
+            status_code=502,
+            detail=f"OpenRouter returned {response.status_code}: {response.text[:300]}",
+        )
+
+    try:
+        result = response.json()
+        bridge_guard.note_usage(result)
+        content = result["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, json.JSONDecodeError) as e:
+        raise HTTPException(status_code=502, detail=f"Unexpected response from OpenRouter: {str(e)}")
+
+    logger.info(f"Model response (first 300 chars): {content[:300]}")
+
+    try:
+        return safe_json_parse(content)
+    except Exception as e:
+        logger.error(f"JSON parse failed: {content[:1000]}")
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "Model returned invalid JSON. Try again.",
+                "details": str(e),
+                "raw_response": content[:1000],
+            },
+        )
+
+
+async def read_voted(payload: dict, headers: dict, timeout: float, votes: int) -> dict:
+    """
+    `votes` readings at once, merged by vote. Two identical readings are
+    enough (the third is not waited for); a reading that fails is left out;
+    only when every reading fails does the first failure go back.
+    """
+    if votes <= 1:
+        return await read_once(payload, headers, timeout)
+    tasks = [asyncio.create_task(read_once(payload, headers, timeout)) for _ in range(votes)]
+    done_ok, errors = [], []
+    pending = set(tasks)
+    try:
+        while pending:
+            wait_for = THIRD_READING_GRACE if len(done_ok) >= 2 else None
+            finished, pending = await asyncio.wait(pending, timeout=wait_for, return_when=asyncio.FIRST_COMPLETED)
+            if not finished:
+                break  # the last reading is too slow: go on with what is in
+            for t in finished:
+                try:
+                    done_ok.append(t.result())
+                except Exception as e:
+                    errors.append((tasks.index(t), e))
+            if len(done_ok) >= 2 and same_reading(done_ok[0], done_ok[1]):
+                break
+    finally:
+        for t in pending:
+            t.cancel()
+    if not done_ok:
+        raise min(errors, key=lambda x: x[0])[1]
+    logger.info(f"Voted reading: {len(done_ok)} of {votes} readings in, {len(errors)} failed.")
+    return merge_readings(done_ok)
+
+
 # ── Routes ────────────────────────────────────────────────────────────────────
 
 @app.get("/")
@@ -1056,6 +1140,7 @@ async def extract_data(
     x_bridge_model: Optional[str] = Header(default=None),
     x_bridge_reasoning: Optional[str] = Header(default=None),
     x_bridge_route: Optional[str] = Header(default=None),
+    x_bridge_votes: Optional[str] = Header(default=None),
 ):
     # Only Saasefy's own functions may read (bridge_guard.py); while it is
     # watching, every request still goes through and is only counted.
@@ -1132,42 +1217,9 @@ async def extract_data(
         "X-Title": "Umrah Rate Sheet Extractor",
     }
 
-    try:
-        async with httpx.AsyncClient(timeout=240.0 if "reasoning" in extras else 120.0) as client:
-            response = await client.post(OPENROUTER_URL, headers=headers, json=payload)
-    except httpx.TimeoutException:
-        raise HTTPException(status_code=504, detail="OpenRouter request timed out. Try again.")
-    except httpx.RequestError as e:
-        raise HTTPException(status_code=502, detail=f"Network error: {str(e)}")
-
-    if response.status_code != 200:
-        logger.error(f"OpenRouter error {response.status_code}: {response.text[:500]}")
-        raise HTTPException(
-            status_code=502,
-            detail=f"OpenRouter returned {response.status_code}: {response.text[:300]}",
-        )
-
-    try:
-        result = response.json()
-        bridge_guard.note_usage(result)
-        content = result["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, json.JSONDecodeError) as e:
-        raise HTTPException(status_code=502, detail=f"Unexpected response from OpenRouter: {str(e)}")
-
-    logger.info(f"Model response (first 300 chars): {content[:300]}")
-
-    try:
-        parsed = safe_json_parse(content)
-    except Exception as e:
-        logger.error(f"JSON parse failed: {content[:1000]}")
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error": "Model returned invalid JSON. Try again.",
-                "details": str(e),
-                "raw_response": content[:1000],
-            },
-        )
+    timeout = 240.0 if "reasoning" in extras else 120.0
+    votes = 1 if (x_bridge_votes == "1" and bridge_guard.key_ok(x_bridge_key)) else READ_VOTES
+    parsed = await read_voted(payload, headers, timeout, votes)
 
     parsed = ensure_schema(parsed)
     parsed = rescue_flat_room_rates(parsed)
