@@ -51,6 +51,6 @@ async def run():
         await main.read_once({"model": "m"}, {}, 120); check(False, "normal failure raises")
     except HTTPException as e:
         check(e.status_code == 502 and len(sent) == 1 and sent[0][1] == 120, "normal tier: failure raised as before, no retry")
-    check(main.READ_TIER == "", "off by default")
+    check(main.READ_TIER == "flex", "half-price tier on by default")
 asyncio.run(run())
 print("ALL PASS" if not fails else f"{fails} FAILED")

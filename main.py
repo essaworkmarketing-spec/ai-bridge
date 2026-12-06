@@ -288,6 +288,10 @@ GLOBAL RULES:
 - Never map a vehicle onto a predefined or remembered vehicle name. Vehicle names
   ALWAYS come from this sheet's own column headers, exactly as printed.
 - Preserve all numbers exactly as written.
+- Never work out a number yourself: never divide, multiply or add. A price or
+  supplement printed for a whole period or package is given as that whole
+  printed number, never split over its nights (a package extra bed printed as
+  4000 is 4000, not 400).
 - Extract EVERY row from EVERY table and EVERY item from EVERY list — zero skipping.
 - If a section is not present in the input, return empty array [].
 - Handle image, PDF, plain text, and Excel (as text) inputs equally well.
@@ -1031,8 +1035,9 @@ def test_extras(key, reasoning, route) -> dict:
 # several readings at once, merged cell by cell) stays available: set READ_VOTES
 # on the server, or send x-bridge-votes with the key in tests.
 READ_VOTES = int(os.getenv("READ_VOTES", "1"))
-# "flex" asks OpenRouter for the half-price tier of the same model; "" = normal.
-READ_TIER = os.getenv("READ_TIER", "").strip().lower()
+# "flex" asks OpenRouter for the half-price tier of the same model (on since
+# Dec 6: same readings at half the cost in the live test); "standard" = normal.
+READ_TIER = os.getenv("READ_TIER", "flex").strip().lower()
 FLEX_WAIT = 75.0
 # Once two readings are in, the third gets this long to arrive.
 THIRD_READING_GRACE = 45.0
