@@ -12,6 +12,7 @@ import io
 from souk_packages import extract_packages, is_package_request
 import bridge_guard
 from vote import merge_readings, same_reading
+from pages import split_pdf, merge_parts, missing_hotels
 import asyncio
 
 # ── Logging ──────────────────────────────────────────────────────────────────
@@ -1030,19 +1031,34 @@ def test_extras(key, reasoning, route) -> dict:
 # several readings at once, merged cell by cell) stays available: set READ_VOTES
 # on the server, or send x-bridge-votes with the key in tests.
 READ_VOTES = int(os.getenv("READ_VOTES", "1"))
+# "flex" asks OpenRouter for the half-price tier of the same model; "" = normal.
+READ_TIER = os.getenv("READ_TIER", "").strip().lower()
+FLEX_WAIT = 75.0
 # Once two readings are in, the third gets this long to arrive.
 THIRD_READING_GRACE = 45.0
 
 
 async def read_once(payload: dict, headers: dict, timeout: float) -> dict:
     """One reading: the model's JSON, parsed. Raises HTTPException as before."""
+    # The half-price tier gets a shorter wait, so a busy tier plus the normal
+    # reading still fits inside the app's wait.
+    wait = min(timeout, FLEX_WAIT) if payload.get("service_tier") else timeout
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=wait) as client:
             response = await client.post(OPENROUTER_URL, headers=headers, json=payload)
     except httpx.TimeoutException:
+        if payload.get("service_tier"):
+            logger.warning("Half-price tier timed out; reading at the normal tier.")
+            return await read_once({k: v for k, v in payload.items() if k != "service_tier"}, headers, timeout)
         raise HTTPException(status_code=504, detail="OpenRouter request timed out. Try again.")
     except httpx.RequestError as e:
         raise HTTPException(status_code=502, detail=f"Network error: {str(e)}")
+
+    if response.status_code != 200 and payload.get("service_tier"):
+        # The half-price tier was busy or refused: the same reading at the normal tier.
+        logger.warning(f"{payload['service_tier']} tier refused ({response.status_code}); reading at the normal tier.")
+        normal = {k: v for k, v in payload.items() if k != "service_tier"}
+        return await read_once(normal, headers, timeout)
 
     if response.status_code != 200:
         logger.error(f"OpenRouter error {response.status_code}: {response.text[:500]}")
@@ -1112,6 +1128,61 @@ async def read_voted(payload: dict, headers: dict, timeout: float, votes: int) -
     return merge_readings(done_ok)
 
 
+# ── Reading a long PDF in parts (pages.py; off unless asked for) ─────────────
+# Pages per part; 0 reads every file whole, as before. Set READ_PAGES on the
+# server, or send x-bridge-pages with the key in tests.
+READ_PAGES = int(os.getenv("READ_PAGES", "0"))
+
+
+async def read_in_parts(payload, headers, timeout, votes, file_bytes, filename, instructions, per_part):
+    """
+    The PDF read a few pages at a time, all parts at once, then joined.
+    A part that lists a hotel without its rates is read once more. Returns
+    None when the file should be read whole instead (not a PDF, too short,
+    cannot be split, or a part failed), so nothing is ever worse than before.
+    """
+    if per_part < 1 or get_file_category(filename) != "pdf":
+        return None
+    parts = await asyncio.to_thread(split_pdf, file_bytes, per_part)
+    if not parts:
+        return None
+    n_pages = parts[-1][1]
+
+    def part_payload(first, last, data):
+        note = (
+            f"This file holds pages {first} to {last} of a {n_pages}-page sheet. "
+            "Read everything on these pages exactly as the rules say; count its pages from 1."
+        )
+        p = dict(payload)
+        p["messages"] = [
+            payload["messages"][0],
+            {"role": "user", "content": build_message_content(data, filename, f"{instructions.strip()}\n\n{note}".strip())},
+        ]
+        return p
+
+    payloads = [part_payload(f, l, d) for f, l, d in parts]
+
+    async def read_part(p):
+        r = await read_voted(p, headers, timeout, votes)
+        if isinstance(r, dict) and missing_hotels(r):
+            # Listed a hotel but gave no rates for it: read this part once more
+            # and keep the reading that misses fewer.
+            try:
+                again = await read_voted(p, headers, timeout, votes)
+                if isinstance(again, dict) and len(missing_hotels(again)) < len(missing_hotels(r)):
+                    r = again
+            except Exception as e:
+                logger.warning(f"Second reading of a part failed: {e}")
+        return r
+
+    results = await asyncio.gather(*(read_part(p) for p in payloads), return_exceptions=True)
+    if any(isinstance(r, BaseException) or not isinstance(r, dict) for r in results):
+        logger.warning("A part failed; reading the file whole.")
+        return None
+    logger.info(f"Read in {len(parts)} parts ({n_pages} pages).")
+    return merge_parts(results, [f for f, _, _ in parts], [l - f + 1 for f, l, _ in parts])
+
+
 # ── Routes ────────────────────────────────────────────────────────────────────
 
 @app.get("/")
@@ -1146,6 +1217,8 @@ async def extract_data(
     x_bridge_reasoning: Optional[str] = Header(default=None),
     x_bridge_route: Optional[str] = Header(default=None),
     x_bridge_votes: Optional[str] = Header(default=None),
+    x_bridge_pages: Optional[str] = Header(default=None),
+    x_bridge_tier: Optional[str] = Header(default=None),
 ):
     # Only Saasefy's own functions may read (bridge_guard.py); while it is
     # watching, every request still goes through and is only counted.
@@ -1214,6 +1287,13 @@ async def extract_data(
         "usage": {"include": True},
     }
     payload.update(extras)
+    # Half-price tier (OpenRouter "flex": same model, may queue when Google is
+    # busy; refused or late -> the normal tier, see read_once). Off by default.
+    tier = READ_TIER
+    if x_bridge_tier in ("flex", "standard") and bridge_guard.key_ok(x_bridge_key):
+        tier = x_bridge_tier
+    if tier == "flex":
+        payload["service_tier"] = "flex"
 
     headers = {
         "Authorization": f"Bearer {OPENROUTER_API_KEY}",
@@ -1226,7 +1306,12 @@ async def extract_data(
     votes = READ_VOTES
     if x_bridge_votes and x_bridge_votes.isdigit() and bridge_guard.key_ok(x_bridge_key):
         votes = max(1, min(3, int(x_bridge_votes)))
-    parsed = await read_voted(payload, headers, timeout, votes)
+    per_part = READ_PAGES
+    if x_bridge_pages and x_bridge_pages.isdigit() and bridge_guard.key_ok(x_bridge_key):
+        per_part = int(x_bridge_pages)
+    parsed = await read_in_parts(payload, headers, timeout, votes, file_bytes, filename, instructions, per_part)
+    if parsed is None:
+        parsed = await read_voted(payload, headers, timeout, votes)
 
     parsed = ensure_schema(parsed)
     parsed = rescue_flat_room_rates(parsed)
